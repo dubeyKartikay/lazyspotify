@@ -260,6 +260,12 @@ auth:
 
 The `get` command is expected to fail when no token exists yet, so the first run still shows the login screen. The configured token key (`auth.token-store.key`) is exported to both commands as `LAZYSPOTIFY_TOKEN_KEY`. Changing backends does not migrate existing tokens, so you log in once more after switching.
 
+## Playback Devices
+
+Press **d** from the player screen to open the Spotify Connect device picker and switch between local playback (`lazyspotify`) and any other active Spotify Connect device on your account (such as [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify Desktop, mobile, or Connect speakers).
+
+If Spotify refuses local audio keys for your account (`failed retrieving aes key with code 1`, part of Spotify's server-side phase-out of legacy eSDK v1 audio keys), `lazyspotify` reports the refusal in the display bar. Switch output with **d** to play through Spotify Soloist or another official Spotify Connect device while continuing to browse and control playback from `lazyspotify`.
+
 ## Run
 
 Start the app with:

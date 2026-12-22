@@ -22,6 +22,9 @@ func (m *Model) View(maxW, maxH int) string {
 	v := lipgloss.NewStyle().BorderStyle(lipgloss.HiddenBorder()).Render(content)
 	w, h := lipgloss.Size(v)
 	if ((w > maxW) || (h > maxH)) && m.mediaListOpen {
+		if m.player.DeviceBayOpen() {
+			return lipgloss.NewStyle().BorderStyle(lipgloss.HiddenBorder()).Render(playerView)
+		}
 		return lipgloss.NewStyle().BorderStyle(lipgloss.HiddenBorder()).Render(mediaList)
 	}
 	return v

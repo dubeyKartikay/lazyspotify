@@ -20,6 +20,26 @@ func TestZenModeBindingUsesZ(t *testing.T) {
 	}
 }
 
+func TestDevicesBindingInHelp(t *testing.T) {
+	closed := NewAppKeyMap().WithMediaPanelOpen(false)
+	if !hasHelpEntry([][]key.Binding{closed.ShortHelp()}, "d", "output") {
+		t.Fatal("expected short help to include d output when panel is closed")
+	}
+	if !hasHelpEntry(closed.FullHelp(), "d", "output") {
+		t.Fatal("expected full help to include d output when panel is closed")
+	}
+
+	open := NewAppKeyMap().WithMediaPanelOpen(true)
+	if hasHelpEntry([][]key.Binding{open.ShortHelp()}, "d", "output") {
+		t.Fatal("did not expect short help to include d output when library panel is open")
+	}
+
+	devicesOpen := NewAppKeyMap().WithDeviceBayOpen(true)
+	if !hasHelpEntry(devicesOpen.FullHelp(), "r", "refresh") {
+		t.Fatal("expected full help to include r refresh when output panel is open")
+	}
+}
+
 func TestFullHelpSwitchesToInfoModeHelp(t *testing.T) {
 	help := NewAppKeyMap().WithMediaPanelOpen(true).WithInfoOpen(true).FullHelp()
 	if !hasHelpEntry(help, "i/esc/del", "close info") {

@@ -122,6 +122,48 @@ func TestDecodePlayerEventTransportPayloads(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "playback_ready",
+			raw:  `{"type":"playback_ready","data":null}`,
+			assert: func(t *testing.T, event PlayerEvent) {
+				t.Helper()
+				if event.Type != EventTypePlaybackReady {
+					t.Fatalf("event.Type = %q, want playback_ready", event.Type)
+				}
+			},
+		},
+		{
+			name: "playback_error",
+			raw:  `{"type":"playback_error","data":{"context_uri":"spotify:playlist:p","uri":"spotify:track:t","play_origin":"go-librespot","stage":"load","kind":"restricted","unplayable":true,"message":"failed retrieving aes key with code 1"}}`,
+			assert: func(t *testing.T, event PlayerEvent) {
+				t.Helper()
+				if event.PlaybackError == nil {
+					t.Fatal("event.PlaybackError = nil, want payload")
+				}
+				if event.PlaybackError.Stage != "load" || event.PlaybackError.Kind != "restricted" || !event.PlaybackError.Unplayable {
+					t.Fatalf("event.PlaybackError = %#v, want load/restricted/unplayable", event.PlaybackError)
+				}
+				if event.PlaybackError.Message != "failed retrieving aes key with code 1" {
+					t.Fatalf("event.PlaybackError.Message = %q, want aes key error", event.PlaybackError.Message)
+				}
+			},
+		},
+		{
+			name: "cluster",
+			raw:  `{"type":"cluster","data":{"active_device_id":"remote-1","devices":[{"id":"self-1","name":"lazyspotify","type":"computer","volume":0,"is_self":true,"is_active":false,"is_offline":false,"can_transfer":true},{"id":"remote-1","name":"MacBook","type":"computer","volume":32768,"is_self":false,"is_active":true,"is_offline":false,"can_transfer":true}],"now_playing":{"context_uri":"spotify:playlist:p","track_uri":"spotify:track:t","track_name":"Misty","artist_name":"Tsuyoshi Yamamoto","album_name":"A Shade Of Blue","paused":false,"playing":true,"position":4000,"duration":383653}}}`,
+			assert: func(t *testing.T, event PlayerEvent) {
+				t.Helper()
+				if event.Cluster == nil {
+					t.Fatal("event.Cluster = nil, want payload")
+				}
+				if event.Cluster.ActiveDeviceID != "remote-1" || len(event.Cluster.Devices) != 2 {
+					t.Fatalf("event.Cluster = %#v, want active remote-1 with 2 devices", event.Cluster)
+				}
+				if event.Cluster.NowPlaying == nil || event.Cluster.NowPlaying.TrackName != "Misty" || !event.Cluster.NowPlaying.Playing {
+					t.Fatalf("event.Cluster.NowPlaying = %#v, want playing Misty", event.Cluster.NowPlaying)
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

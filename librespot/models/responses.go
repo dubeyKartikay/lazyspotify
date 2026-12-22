@@ -11,6 +11,15 @@ type VolumeResponse struct {
 	Max   int `json:"max"`
 }
 
+type StatusResponse struct {
+	Stopped        bool               `json:"stopped"`
+	Paused         bool               `json:"paused"`
+	ShuffleContext bool               `json:"shuffle_context"`
+	Volume         int                `json:"volume"`
+	VolumeSteps    int                `json:"volume_steps"`
+	Track          *MetadataEventData `json:"track"`
+}
+
 type ResolvedTrack struct {
 	URI        string            `json:"uri"`
 	UID        string            `json:"uid"`
@@ -42,6 +51,12 @@ const (
 	EventTypeStopped  EventType = "stopped"
 	EventTypeSeek     EventType = "seek"
 	EventTypeVolume   EventType = "volume"
+)
+
+const (
+	EventTypePlaybackReady EventType = "playback_ready"
+	EventTypePlaybackError EventType = "playback_error"
+	EventTypeCluster       EventType = "cluster"
 )
 
 type EventEnvelope struct {
@@ -90,12 +105,53 @@ type VolumeEventData struct {
 	Max   int `json:"max"`
 }
 
+type PlaybackErrorEventData struct {
+	ContextURI string `json:"context_uri"`
+	URI        string `json:"uri"`
+	PlayOrigin string `json:"play_origin"`
+	Stage      string `json:"stage"`
+	Kind       string `json:"kind"`
+	Unplayable bool   `json:"unplayable"`
+	Message    string `json:"message"`
+}
+
+type ConnectDevice struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Volume      int    `json:"volume"`
+	IsSelf      bool   `json:"is_self"`
+	IsActive    bool   `json:"is_active"`
+	IsOffline   bool   `json:"is_offline"`
+	CanTransfer bool   `json:"can_transfer"`
+}
+
+type ConnectNowPlaying struct {
+	ContextURI string `json:"context_uri"`
+	TrackURI   string `json:"track_uri"`
+	TrackName  string `json:"track_name"`
+	ArtistName string `json:"artist_name"`
+	AlbumName  string `json:"album_name"`
+	Paused     bool   `json:"paused"`
+	Playing    bool   `json:"playing"`
+	Position   int    `json:"position"`
+	Duration   int    `json:"duration"`
+}
+
+type ConnectDevicesResponse struct {
+	ActiveDeviceID string             `json:"active_device_id"`
+	Devices        []ConnectDevice    `json:"devices"`
+	NowPlaying     *ConnectNowPlaying `json:"now_playing,omitempty"`
+}
+
 type PlayerEvent struct {
-	Type     EventType
-	Metadata *MetadataEventData
-	Playing  *PlayingEventData
-	Paused   *PausedEventData
-	Stopped  *StoppedEventData
-	Seek     *SeekEventData
-	Volume   *VolumeEventData
+	Type          EventType
+	Metadata      *MetadataEventData
+	Playing       *PlayingEventData
+	Paused        *PausedEventData
+	Stopped       *StoppedEventData
+	Seek          *SeekEventData
+	Volume        *VolumeEventData
+	PlaybackError *PlaybackErrorEventData
+	Cluster       *ConnectDevicesResponse
 }

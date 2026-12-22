@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,6 +12,43 @@ import (
 	"github.com/dubeyKartikay/lazyspotify/librespot"
 	"github.com/dubeyKartikay/lazyspotify/librespot/models"
 )
+
+const MaxRemoteVolume = 65535
+
+var ErrRemoteShuffleUnsupported = errors.New("shuffle is not supported for remote Connect devices")
+
+// PlaybackTarget identifies where playback commands are routed. An empty
+// DeviceID targets the local go-librespot daemon.
+type PlaybackTarget struct {
+	DeviceID string
+	Name     string
+}
+
+func TargetForDevice(dev models.ConnectDevice) PlaybackTarget {
+	if dev.IsSelf || dev.ID == "" {
+		return PlaybackTarget{Name: dev.Name}
+	}
+	return PlaybackTarget{DeviceID: dev.ID, Name: dev.Name}
+}
+
+func (t PlaybackTarget) IsRemote() bool { return t.DeviceID != "" }
+
+func (t PlaybackTarget) Matches(dev models.ConnectDevice) bool {
+	if !t.IsRemote() {
+		return dev.IsSelf
+	}
+	return dev.ID == t.DeviceID
+}
+
+func (t PlaybackTarget) DisplayName() string {
+	if t.Name != "" {
+		return t.Name
+	}
+	if t.DeviceID != "" {
+		return t.DeviceID
+	}
+	return "lazyspotify"
+}
 
 type Player struct {
 	librespot *librespot.Librespot
@@ -62,17 +100,79 @@ func (p *Player) requireLibrespot() (*librespot.Librespot, error) {
 	return p.librespot, nil
 }
 
+func (p *Player) IsPlaybackReady(ctx context.Context) bool {
+	l, err := p.requireLibrespot()
+	if err != nil {
+		return false
+	}
+	health, err := l.Client.GetHealthContext(ctx)
+	return err == nil && health != nil && health.PlaybackReady
+}
+
+func (p *Player) GetStatus(ctx context.Context) (*models.StatusResponse, error) {
+	l, err := p.requireLibrespot()
+	if err != nil {
+		return nil, err
+	}
+	return l.Client.GetStatus(ctx)
+}
+
+func (p *Player) SetShuffled(shuffled bool) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.shuffled = shuffled
+	p.mu.Unlock()
+}
+
+func (p *Player) GetConnectDevices(ctx context.Context) (*models.ConnectDevicesResponse, error) {
+	l, err := p.requireLibrespot()
+	if err != nil {
+		return nil, err
+	}
+	return l.Client.GetConnectDevices(ctx)
+}
+
+func (p *Player) TransferPlayback(ctx context.Context, deviceID string) error {
+	l, err := p.requireLibrespot()
+	if err != nil {
+		return err
+	}
+	return l.Client.ConnectTransfer(ctx, deviceID)
+}
+
+func (p *Player) ConnectCommand(ctx context.Context, target PlaybackTarget, req models.ConnectCommandRequest) error {
+	l, err := p.requireLibrespot()
+	if err != nil {
+		return err
+	}
+	req.DeviceID = target.DeviceID
+	if req.Endpoint == "seek_to" && req.Position < 0 {
+		req.Position = 0
+	}
+	if req.Endpoint == "set_volume" {
+		req.Volume = int32(max(0, min(MaxRemoteVolume, int(req.Volume))))
+	}
+	if err := l.Client.ConnectCommand(ctx, req); err != nil {
+		return fmt.Errorf("%s on %s: %w", req.Endpoint, target.DisplayName(), err)
+	}
+	return nil
+}
+
+func ResolvePlayURIs(uri, contextURI string) (playURI, skipToURI string) {
+	if strings.HasPrefix(contextURI, "spotify:playlist:") || strings.HasPrefix(contextURI, "spotify:album:") {
+		return contextURI, uri
+	}
+	return uri, ""
+}
+
 func (p *Player) PlayTrack(ctx context.Context, uri string, contextURI string) error {
 	l, err := p.requireLibrespot()
 	if err != nil {
 		return err
 	}
-	playURI := uri
-	skipToURI := ""
-	if strings.HasPrefix(contextURI, "spotify:playlist:") || strings.HasPrefix(contextURI, "spotify:album:") {
-		playURI = contextURI
-		skipToURI = uri
-	}
+	playURI, skipToURI := ResolvePlayURIs(uri, contextURI)
 
 	logger.Log.Info().Str("uri", uri).Str("context_uri", contextURI).Str("play_uri", playURI).Str("skip_to_uri", skipToURI).Msg("playing track")
 	res := l.Client.Play(ctx, playURI, skipToURI, false)

@@ -5,12 +5,14 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	ansi "github.com/charmbracelet/x/ansi"
 )
 
 type cassette struct {
 	spokeLeft    spoke
 	spokeRight   spoke
 	playerStatus cassetteStatus
+	deviceBay    DeviceBayState
 }
 
 type cassetteStatus struct {
@@ -22,6 +24,7 @@ type cassetteStatus struct {
 	Volume     int
 	VolumeMax  int
 	Shuffled   bool
+	Output     string
 }
 
 func newCassette() cassette {
@@ -49,10 +52,10 @@ func (c *cassette) layers() []*lipgloss.Layer {
 	rightReel := reelStyle.Render(rightReelRaw)
 
 	label := cassetteLabel()
-	subtitle := cassetteSubtitle()
+	subtitle := cassetteSubtitle(c.playerStatus.Output)
 	windowTrim := cassetteWindowTrim()
 	tapeWindow := cassetteTapeWindow()
-	writeProtect := cassetteWriteProtect()
+	writeProtect := cassetteWriteProtect(c.playerStatus.Output)
 	statusIndicator := cassetteStatusIndicator(c.playerStatus)
 
 	leftReelW, leftReelH := lipgloss.Width(leftReelRaw), lipgloss.Height(leftReelRaw)
@@ -74,6 +77,17 @@ func (c *cassette) layers() []*lipgloss.Layer {
 	shell := cassetteShell(innerW, innerH)
 	shellW := lipgloss.Width(shell)
 	shellH := lipgloss.Height(shell)
+
+	screws := []*lipgloss.Layer{
+		lipgloss.NewLayer(shell).ID("shell"),
+		lipgloss.NewLayer(cassetteScrew()).X(2).Y(1).ID("screw-tl"),
+		lipgloss.NewLayer(cassetteScrew()).X(shellW - 3).Y(1).ID("screw-tr"),
+		lipgloss.NewLayer(cassetteScrew()).X(2).Y(shellH - 3).ID("screw-bl"),
+		lipgloss.NewLayer(cassetteScrew()).X(shellW - 3).Y(shellH - 3).ID("screw-br"),
+	}
+	if c.deviceBay.Open {
+		return append(screws, c.patchBayLayers(shellW, shellH)...)
+	}
 
 	leftReelX := 1 + sidePad
 	leftReelY := 1 + reelYInner
@@ -97,12 +111,7 @@ func (c *cassette) layers() []*lipgloss.Layer {
 	statusIndicatorX := 1 + (innerW-statusIndicatorW)/2
 	statusIndicatorY := shellH - 4
 
-	screwOffsetX := 2
-	topScrewY := 1
-	bottomScrewY := shellH - 3
-
-	return []*lipgloss.Layer{
-		lipgloss.NewLayer(shell).ID("shell"),
+	return append(screws,
 		lipgloss.NewLayer(label).X(labelX).Y(labelY).ID("label"),
 		lipgloss.NewLayer(subtitle).X(subtitleX).Y(subtitleY).ID("subtitle"),
 		lipgloss.NewLayer(leftReel).X(leftReelX).Y(leftReelY).ID("left-reel"),
@@ -111,11 +120,7 @@ func (c *cassette) layers() []*lipgloss.Layer {
 		lipgloss.NewLayer(tapeWindow).X(tapeWindowX).Y(tapeWindowY).ID("tape-window"),
 		lipgloss.NewLayer(statusIndicator).X(statusIndicatorX).Y(statusIndicatorY).ID("status-indicator"),
 		lipgloss.NewLayer(writeProtect).X(writeProtectX).Y(writeProtectY).ID("write-protect"),
-		lipgloss.NewLayer(cassetteScrew()).X(screwOffsetX).Y(topScrewY).ID("screw-tl"),
-		lipgloss.NewLayer(cassetteScrew()).X(shellW - screwOffsetX - 1).Y(topScrewY).ID("screw-tr"),
-		lipgloss.NewLayer(cassetteScrew()).X(screwOffsetX).Y(bottomScrewY).ID("screw-bl"),
-		lipgloss.NewLayer(cassetteScrew()).X(shellW - screwOffsetX - 1).Y(bottomScrewY).ID("screw-br"),
-	}
+	)
 }
 
 func cassetteStatusIndicator(status cassetteStatus) string {
@@ -204,7 +209,14 @@ func cassetteLabel() string {
 		accentStyle.Render(" ★ ")
 }
 
-func cassetteSubtitle() string {
+func cassetteSubtitle(outputDevice string) string {
+	if outputDevice != "" {
+		dot := lipgloss.NewStyle().Foreground(lipgloss.BrightGreen).Bold(true).Render("● ")
+		tag := lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true).Render("CONNECT")
+		sep := lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Render(" │ ")
+		name := lipgloss.NewStyle().Foreground(lipgloss.White).Render(ansi.Truncate(outputDevice, 24, "…"))
+		return dot + tag + sep + name
+	}
 	return lipgloss.NewStyle().
 		Foreground(lipgloss.White).
 		Faint(true).
@@ -230,9 +242,13 @@ func cassetteTapeWindow() string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Yellow).Render(strings.Join(lines, "\n"))
 }
 
-func cassetteWriteProtect() string {
-	badgeStyle := lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
+func cassetteWriteProtect(outputDevice string) string {
 	bracketStyle := lipgloss.NewStyle().Foreground(lipgloss.BrightBlack)
+	if outputDevice != "" {
+		badgeStyle := lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
+		return bracketStyle.Render("⟦ ") + badgeStyle.Render("◎ EXT · CONNECT") + bracketStyle.Render(" ⟧")
+	}
+	badgeStyle := lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
 	return bracketStyle.Render("⟦ ") + badgeStyle.Render("CHROME") + bracketStyle.Render(" · IEC II ⟧")
 }
 

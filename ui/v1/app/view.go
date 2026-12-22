@@ -25,7 +25,7 @@ func (m *Model) View() tea.View {
 	}
 
 	mediaCenterView := m.mediaCenter.View(m.width, m.height)
-	helpKeys := m.keys.WithMediaPanelOpen(m.mediaCenter.IsOpen()).WithInfoOpen(m.mediaCenter.InfoOpen())
+	helpKeys := m.keys.WithMediaPanelOpen(m.mediaCenter.IsOpen()).WithDeviceBayOpen(m.connect.bayOpen).WithInfoOpen(m.mediaCenter.InfoOpen())
 	helpLine := helpStyle.Width(m.width).Align(lipgloss.Center).Render(m.help.View(helpKeys))
 	if m.viewportTooSmall(mediaCenterView, helpLine) {
 		return tea.NewView(m.smallViewportView(mediaCenterView, helpLine))
@@ -38,6 +38,15 @@ func (m *Model) View() tea.View {
 		layers = append(layers, lipgloss.NewLayer(helpLine).Y(m.height-lipgloss.Height(helpLine)).ID("help"))
 	}
 	return tea.NewView(lipgloss.NewCompositor(layers...).Render())
+}
+
+func (m *Model) isViewportTooSmall() bool {
+	if m.width <= 0 || m.height <= 0 {
+		return false
+	}
+	helpKeys := m.keys.WithMediaPanelOpen(m.mediaCenter.IsOpen()).WithDeviceBayOpen(m.connect.bayOpen).WithInfoOpen(m.mediaCenter.InfoOpen())
+	helpLine := lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Width(m.width).Align(lipgloss.Center).Render(m.help.View(helpKeys))
+	return m.viewportTooSmall(m.mediaCenter.View(m.width, m.height), helpLine)
 }
 
 func (m *Model) viewportTooSmall(mediaCenterView, helpLine string) bool {

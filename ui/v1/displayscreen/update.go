@@ -15,13 +15,15 @@ func (m *Model) SetDisplayFromSong(song common.SongInfo) {
 	if song.Title == "" {
 		return
 	}
-	separator := " • "
-	m.display = m.styles.primary.Render(song.Title) +
-		m.styles.accent.Render(separator) +
-		m.styles.muted.Render(song.Artist) +
-		m.styles.accent.Render(separator) +
-		m.styles.muted.Render(song.Album)
-	m.scrollOffset = 0
+	separator := m.styles.accent.Render(" • ")
+	parts := []string{m.styles.primary.Render(song.Title)}
+	if song.Artist != "" {
+		parts = append(parts, m.styles.muted.Render(song.Artist))
+	}
+	if song.Album != "" {
+		parts = append(parts, m.styles.muted.Render(song.Album))
+	}
+	m.SetDisplay(strings.Join(parts, separator))
 }
 
 func (m *Model) Update(tea.Msg) tea.Cmd {

@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/dubeyKartikay/lazyspotify/core/logger"
+	coreplayer "github.com/dubeyKartikay/lazyspotify/core/player"
 	"github.com/dubeyKartikay/lazyspotify/librespot/models"
 	"github.com/dubeyKartikay/lazyspotify/ui/v1/common"
 	"github.com/zmb3/spotify/v2"
@@ -206,16 +208,36 @@ func (m *Model) handlePlayTrackRequest(request common.MediaRequest) tea.Cmd {
 	if m.player == nil {
 		return m.mediaCenter.SetStatus(request.PanelKind, "Player not ready")
 	}
+	if m.connect.transferring {
+		return m.mediaCenter.SetStatus(request.PanelKind, fmt.Sprintf("Transferring to %s…", m.connect.target.DisplayName()))
+	}
+	m.playReqID++
+	reqID, gen, target, p := m.playReqID, m.connect.targetGen, m.connect.target, m.player
+	if !target.IsRemote() {
+		m.localEventSeq++
+	}
+	m.playbackErrActive, m.playing, m.songInfo, m.connect.trackURI = false, false, common.SongInfo{}, ""
 	m.mediaCenter.SetDisplay("Loading...")
-	m.playerReady = false
-	m.playing = false
+	if !target.IsRemote() {
+		m.playerReady = false
+	}
 	m.mediaCenter.CloseLibrary()
+	m.closeDeviceBay()
+	m.updatePlayerStatus()
 	return func() tea.Msg {
-		err := m.player.PlayTrack(context.Background(), request.EntityURI, request.ContextURI)
-		if err != nil {
-			return playTrackErrMsg{err: err, panelKind: request.PanelKind}
+		ctx, cancel := commandContext(target)
+		defer cancel()
+		var err error
+		if target.IsRemote() {
+			playURI, skipToURI := coreplayer.ResolvePlayURIs(request.EntityURI, request.ContextURI)
+			err = p.ConnectCommand(ctx, target, models.ConnectCommandRequest{Endpoint: "play", URI: playURI, SkipToURI: skipToURI})
+		} else {
+			err = p.PlayTrack(ctx, request.EntityURI, request.ContextURI)
 		}
-		return playTrackOkMsg{panelKind: request.PanelKind}
+		if err != nil {
+			return playTrackErrMsg{err: err, panelKind: request.PanelKind, reqID: reqID, targetGen: gen}
+		}
+		return playTrackOkMsg{panelKind: request.PanelKind, reqID: reqID, targetGen: gen}
 	}
 }
 

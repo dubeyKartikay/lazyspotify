@@ -26,8 +26,10 @@ type AppKeyMap struct {
 	VolumeDown     key.Binding
 	VolumeUp       key.Binding
 	Shuffle        key.Binding
+	Devices        key.Binding
 	ZenMode        key.Binding
 	MediaPanelOpen bool
+	DeviceBayOpen  bool
 	InfoOpen       bool
 }
 
@@ -117,6 +119,10 @@ func NewAppKeyMap() AppKeyMap {
 			key.WithKeys("s"),
 			key.WithHelp("s", "shuffle"),
 		),
+		Devices: key.NewBinding(
+			key.WithKeys("d"),
+			key.WithHelp("d", "output"),
+		),
 		ZenMode: key.NewBinding(
 			key.WithKeys("z"),
 			key.WithHelp("z", "zen mode"),
@@ -126,12 +132,23 @@ func NewAppKeyMap() AppKeyMap {
 
 func (k AppKeyMap) ShortHelp() []key.Binding {
 	bindings := []key.Binding{k.ToggleHelp, k.Quit, k.TogglePanel}
+	if !k.MediaPanelOpen || k.DeviceBayOpen {
+		bindings = append(bindings, k.Devices)
+	}
 	return bindings
 }
 
 func (k AppKeyMap) FullHelp() [][]key.Binding {
 	help := [][]key.Binding{
 		{k.ToggleHelp, k.Quit, k.TogglePanel},
+	}
+	if k.DeviceBayOpen {
+		return append(help, []key.Binding{
+			key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓/j/k", "move")),
+			k.Select,
+			key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
+			key.NewBinding(key.WithKeys("esc", "d"), key.WithHelp("esc/d", "close")),
+		})
 	}
 	if k.MediaPanelOpen {
 		if k.InfoOpen {
@@ -152,7 +169,7 @@ func (k AppKeyMap) FullHelp() [][]key.Binding {
 	}
 	return append(help,
 		[]key.Binding{k.PlayPause, k.SeekForward, k.SeekBackward},
-		[]key.Binding{k.VolumeDown, k.VolumeUp, k.NextTrack, k.PrevTrack, k.Shuffle},
+		[]key.Binding{k.VolumeDown, k.VolumeUp, k.NextTrack, k.PrevTrack, k.Shuffle, k.Devices},
 	)
 }
 
@@ -163,5 +180,10 @@ func (k AppKeyMap) WithMediaPanelOpen(open bool) AppKeyMap {
 
 func (k AppKeyMap) WithInfoOpen(open bool) AppKeyMap {
 	k.InfoOpen = open
+	return k
+}
+
+func (k AppKeyMap) WithDeviceBayOpen(open bool) AppKeyMap {
+	k.DeviceBayOpen = open
 	return k
 }
