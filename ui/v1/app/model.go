@@ -27,6 +27,11 @@ type Model struct {
 	authModel          *uiauth.Model
 	playing            bool
 	playerReady        bool
+	sessionLost        bool
+	playbackErrActive  bool
+	playReqID          uint64
+	localEventSeq      uint64
+	connect            connectState
 	songInfo           common.SongInfo
 	volumeInfo         common.VolumeInfo
 	volumeOverlayUntil time.Time
@@ -58,10 +63,14 @@ type mediaLoadErrMsg struct {
 type playTrackErrMsg struct {
 	err       error
 	panelKind common.ListKind
+	reqID     uint64
+	targetGen uint64
 }
 
 type playTrackOkMsg struct {
 	panelKind common.ListKind
+	reqID     uint64
+	targetGen uint64
 }
 type startupCompleteMsg struct{}
 type playerReadyMsg struct{}
@@ -81,19 +90,25 @@ type playerEventMsg struct {
 type playerEventsClosedMsg struct{}
 
 type playPauseOkMsg struct {
-	playing bool
+	playing   bool
+	targetGen uint64
 }
 
 type volumeChangedMsg struct {
-	volumeInfo common.VolumeInfo
+	volumeInfo  common.VolumeInfo
+	targetGen   uint64
+	showOverlay bool
 }
 
 type transportErrMsg struct {
-	err    error
-	action string
+	err       error
+	action    string
+	targetGen uint64
 }
 
-type shuffleOkMsg struct{}
+type shuffleOkMsg struct {
+	targetGen uint64
+}
 
 type fatalErrMsg struct {
 	err error
@@ -283,12 +298,66 @@ func (m *Model) showActionError(action string, err error) {
 	m.mediaCenter.SetDisplay(fmt.Sprintf("%s: %v", action, err))
 }
 
-func (m *Model) applyPlayerEvent(ev models.PlayerEvent) {
+func (m *Model) applyPlayerEvent(ev models.PlayerEvent) tea.Cmd {
+	switch ev.Type {
+	case models.EventTypePlaybackReady:
+		m.localEventSeq++
+		if m.sessionLost {
+			return m.recoverSession()
+		}
+		m.playerReady = true
+		return nil
+	case models.EventTypeCluster:
+		wasLost := m.sessionLost
+		m.sessionLost, m.playerReady = false, true
+		m.connect.clusterSeq++
+		cmd := m.applyCluster(ev.Cluster)
+		if wasLost && !m.isRemoteTarget() {
+			return tea.Batch(cmd, m.recoverSession())
+		}
+		return cmd
+	case models.EventTypePlaybackError:
+		if ev.PlaybackError == nil {
+			return nil
+		}
+		if m.isRemoteTarget() && ev.PlaybackError.Stage != "session" {
+			return nil
+		}
+		m.localEventSeq++
+		logger.Log.Warn().
+			Str("stage", ev.PlaybackError.Stage).
+			Str("kind", ev.PlaybackError.Kind).
+			Str("uri", ev.PlaybackError.URI).
+			Bool("unplayable", ev.PlaybackError.Unplayable).
+			Str("message", ev.PlaybackError.Message).
+			Msg("playback error")
+		m.playbackErrActive = true
+		m.playing = false
+		m.mediaCenter.SetDisplay(formatPlaybackError(ev.PlaybackError))
+		if ev.PlaybackError.Stage == "session" {
+			wasLost := m.sessionLost
+			m.sessionLost = true
+			m.playerReady = false
+			if !wasLost {
+				return scheduleSessionPollCmd()
+			}
+		} else if !m.sessionLost {
+			m.playerReady = true
+		}
+		return nil
+	}
+
+	if m.isRemoteTarget() {
+		return nil
+	}
+
+	m.localEventSeq++
 	switch ev.Type {
 	case models.EventTypeMetadata:
 		if ev.Metadata == nil {
-			return
+			return nil
 		}
+		m.sessionLost, m.playerReady, m.playbackErrActive, m.connect.transferring, m.connect.transferReconciling = false, true, false, false, false
 		artist := strings.Join(ev.Metadata.ArtistNames, ", ")
 		m.songInfo = common.SongInfo{
 			Title:    ev.Metadata.Name,
@@ -299,12 +368,14 @@ func (m *Model) applyPlayerEvent(ev models.PlayerEvent) {
 		}
 		m.mediaCenter.SetDisplayFromSong(m.songInfo)
 	case models.EventTypePlaying:
+		m.sessionLost, m.playerReady, m.playbackErrActive, m.connect.transferring, m.connect.transferReconciling = false, true, false, false, false
 		m.playing = true
-	case models.EventTypePaused, models.EventTypeStopped:
+	case models.EventTypePaused:
+		m.connect.transferring, m.connect.transferReconciling = false, false
 		m.playing = false
-		if ev.Type == models.EventTypeStopped {
-			m.songInfo.Position = 0
-		}
+	case models.EventTypeStopped:
+		m.playing = false
+		m.songInfo.Position = 0
 	case models.EventTypeSeek:
 		if ev.Seek != nil {
 			m.songInfo.Position = ev.Seek.Position
@@ -318,6 +389,7 @@ func (m *Model) applyPlayerEvent(ev models.PlayerEvent) {
 			}
 		}
 	}
+	return nil
 }
 
 func (m *Model) markVolumeOverlay() {
@@ -345,6 +417,10 @@ func (m *Model) updatePlayerStatus() {
 	if maxVolume <= 0 {
 		maxVolume = 100
 	}
+	output := ""
+	if m.isRemoteTarget() {
+		output = m.connect.target.DisplayName()
+	}
 	m.mediaCenter.UpdatePlayerStatus(player.Status{
 		PlayerReady: m.playerReady,
 		Playing:     m.playing,
@@ -352,154 +428,147 @@ func (m *Model) updatePlayerStatus() {
 		Duration:    m.songInfo.Duration,
 		Volume:      m.volumeInfo.Volume,
 		MaxVolume:   maxVolume,
-		Shuffled:    m.player.Shuffled(),
+		Shuffled:    !m.isRemoteTarget() && m.player.Shuffled(),
+		Output:      output,
+		Bay:         m.deviceBayState(),
 	})
 }
 
-func (m *Model) playPause() error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
+func (m *Model) runTransport(action string, fn func(context.Context, *coreplayer.Player, coreplayer.PlaybackTarget) (tea.Msg, error)) tea.Cmd {
+	p, gen, target := m.player, m.connect.targetGen, m.connect.target
+	return func() tea.Msg {
+		if p == nil {
+			return transportErrMsg{err: fmt.Errorf("player not ready"), action: action, targetGen: gen}
+		}
+		ctx, cancel := commandContext(target)
+		defer cancel()
+		msg, err := fn(ctx, p, target)
+		if err != nil {
+			return transportErrMsg{err: err, action: action, targetGen: gen}
+		}
+		return msg
 	}
-	return m.player.PlayPause(context.Background())
 }
 
-func (m *Model) seekForward() error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
+func dispatchRemoteWrite(p *coreplayer.Player, target coreplayer.PlaybackTarget, gen uint64, isVolume bool, epoch uint64, val int, action string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := commandContext(target)
+		defer cancel()
+		req := models.ConnectCommandRequest{Endpoint: "seek_to", Position: int64(val)}
+		if isVolume {
+			req = models.ConnectCommandRequest{Endpoint: "set_volume", Volume: int32(val)}
+		}
+		return remoteWriteDoneMsg{isVolume: isVolume, gen: gen, epoch: epoch, action: action, err: p.ConnectCommand(ctx, target, req)}
 	}
-	step := utils.GetConfig().Librespot.SeekStepMs
-	return m.player.Seek(context.Background(), step, true)
 }
 
-func (m *Model) seekBackward() error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
+func (m *Model) seekCmd(delta int, action string) tea.Cmd {
+	if m.isRemoteTarget() && m.player != nil {
+		pos := max(0, m.songInfo.Position+delta)
+		if m.songInfo.Duration > 0 && pos > m.songInfo.Duration {
+			pos = m.songInfo.Duration
+		}
+		m.songInfo.Position = pos
+		m.updatePlayerStatus()
+		if !m.connect.seek.submit(pos) {
+			return nil
+		}
+		return dispatchRemoteWrite(m.player, m.connect.target, m.connect.targetGen, false, m.connect.seekEpoch, pos, action)
 	}
-	step := utils.GetConfig().Librespot.SeekStepMs
-	return m.player.Seek(context.Background(), -step, true)
-}
-
-func (m *Model) next() error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
-	}
-	return m.player.Next(context.Background())
-}
-
-func (m *Model) previous() error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
-	}
-	return m.player.Previous(context.Background())
-}
-
-func (m *Model) shuffle(shuffle bool) error {
-	if m.player == nil {
-		return fmt.Errorf("player not ready")
-	}
-	return m.player.Shuffle(context.Background(), shuffle)
-}
-
-func (m *Model) changeVolume(deltaPercent int) (common.VolumeInfo, error) {
-	if m.player == nil {
-		return common.VolumeInfo{}, fmt.Errorf("player not ready")
-	}
-
-	volume, err := m.player.GetVolume(context.Background())
-	if err != nil {
-		return common.VolumeInfo{}, err
-	}
-
-	maxVolume := volume.Max
-	if maxVolume <= 0 {
-		maxVolume = m.volumeInfo.Max
-	}
-	if maxVolume <= 0 {
-		maxVolume = 65535
-	}
-
-	delta := calcVolumeDelta(maxVolume, deltaPercent)
-	target := max(0, min(maxVolume, volume.Value+delta))
-	if err := m.player.SetVolume(context.Background(), target, false); err != nil {
-		return common.VolumeInfo{}, err
-	}
-	return common.VolumeInfo{Volume: target, Max: maxVolume}, nil
+	return m.runTransport(action, func(ctx context.Context, p *coreplayer.Player, _ coreplayer.PlaybackTarget) (tea.Msg, error) {
+		return nil, p.Seek(ctx, delta, true)
+	})
 }
 
 func (m *Model) playPauseCmd() tea.Cmd {
-	targetPlaying := !m.playing
-	return func() tea.Msg {
-		if err := m.playPause(); err != nil {
-			return transportErrMsg{err: err, action: "Failed to play/pause track"}
+	wasPlaying, gen := m.playing, m.connect.targetGen
+	m.playbackErrActive = false
+	return m.runTransport("Failed to play/pause track", func(ctx context.Context, p *coreplayer.Player, t coreplayer.PlaybackTarget) (tea.Msg, error) {
+		if t.IsRemote() {
+			ep := "resume"
+			if wasPlaying {
+				ep = "pause"
+			}
+			return playPauseOkMsg{playing: !wasPlaying, targetGen: gen}, p.ConnectCommand(ctx, t, models.ConnectCommandRequest{Endpoint: ep})
 		}
-		return playPauseOkMsg{playing: targetPlaying}
-	}
+		return playPauseOkMsg{playing: !wasPlaying, targetGen: gen}, p.PlayPause(ctx)
+	})
 }
 
 func (m *Model) seekForwardCmd() tea.Cmd {
-	return func() tea.Msg {
-		if err := m.seekForward(); err != nil {
-			return transportErrMsg{err: err, action: "Failed to seek forward"}
-		}
-		return nil
-	}
+	return m.seekCmd(utils.GetConfig().Librespot.SeekStepMs, "Failed to seek forward")
 }
 
 func (m *Model) seekBackwardCmd() tea.Cmd {
-	return func() tea.Msg {
-		if err := m.seekBackward(); err != nil {
-			return transportErrMsg{err: err, action: "Failed to seek backward"}
-		}
-		return nil
-	}
+	return m.seekCmd(-utils.GetConfig().Librespot.SeekStepMs, "Failed to seek backward")
 }
 
 func (m *Model) nextCmd() tea.Cmd {
-	return func() tea.Msg {
-		if err := m.next(); err != nil {
-			return transportErrMsg{err: err, action: "Failed to skip to next track"}
+	return m.runTransport("Failed to skip to next track", func(ctx context.Context, p *coreplayer.Player, t coreplayer.PlaybackTarget) (tea.Msg, error) {
+		if t.IsRemote() {
+			return nil, p.ConnectCommand(ctx, t, models.ConnectCommandRequest{Endpoint: "skip_next"})
 		}
-		return nil
-	}
+		return nil, p.Next(ctx)
+	})
 }
 
 func (m *Model) previousCmd() tea.Cmd {
-	return func() tea.Msg {
-		if err := m.previous(); err != nil {
-			return transportErrMsg{err: err, action: "Failed to skip to previous track"}
+	return m.runTransport("Failed to skip to previous track", func(ctx context.Context, p *coreplayer.Player, t coreplayer.PlaybackTarget) (tea.Msg, error) {
+		if t.IsRemote() {
+			return nil, p.ConnectCommand(ctx, t, models.ConnectCommandRequest{Endpoint: "skip_prev"})
 		}
-		return nil
-	}
+		return nil, p.Previous(ctx)
+	})
 }
 
 func (m *Model) shuffleCmd() tea.Cmd {
-	targetShuffle := !m.player.Shuffled()
-	return func() tea.Msg {
-		if err := m.shuffle(targetShuffle); err != nil {
-			return transportErrMsg{err: err, action: "Failed to toggle shuffle"}
+	targetShuffle, gen := !m.player.Shuffled(), m.connect.targetGen
+	return m.runTransport("Failed to toggle shuffle", func(ctx context.Context, p *coreplayer.Player, t coreplayer.PlaybackTarget) (tea.Msg, error) {
+		if t.IsRemote() {
+			return nil, coreplayer.ErrRemoteShuffleUnsupported
 		}
-		return shuffleOkMsg{}
+		return shuffleOkMsg{targetGen: gen}, p.Shuffle(ctx, targetShuffle)
+	})
+}
+
+func (m *Model) changeVolumeCmd(deltaPercent int, action string) tea.Cmd {
+	if m.isRemoteTarget() && m.player != nil {
+		vol := max(0, min(coreplayer.MaxRemoteVolume, m.volumeInfo.Volume+calcVolumeDelta(coreplayer.MaxRemoteVolume, deltaPercent)))
+		m.volumeInfo = common.VolumeInfo{Volume: vol, Max: coreplayer.MaxRemoteVolume}
+		m.markVolumeOverlay()
+		m.updatePlayerStatus()
+		if !m.connect.volume.submit(vol) {
+			return m.mediaCenter.ShowVolume()
+		}
+		return tea.Batch(m.mediaCenter.ShowVolume(), dispatchRemoteWrite(m.player, m.connect.target, m.connect.targetGen, true, 0, vol, action))
 	}
+	fallbackMax, gen := m.volumeInfo.Max, m.connect.targetGen
+	return m.runTransport(action, func(ctx context.Context, p *coreplayer.Player, _ coreplayer.PlaybackTarget) (tea.Msg, error) {
+		vol, err := p.GetVolume(ctx)
+		if err != nil {
+			return nil, err
+		}
+		maxV := vol.Max
+		if maxV <= 0 {
+			maxV = fallbackMax
+		}
+		if maxV <= 0 {
+			maxV = coreplayer.MaxRemoteVolume
+		}
+		next := max(0, min(maxV, vol.Value+calcVolumeDelta(maxV, deltaPercent)))
+		if err := p.SetVolume(ctx, next, false); err != nil {
+			return nil, err
+		}
+		return volumeChangedMsg{volumeInfo: common.VolumeInfo{Volume: next, Max: maxV}, targetGen: gen, showOverlay: true}, nil
+	})
 }
 
 func (m *Model) incrementVolumeCmd() tea.Cmd {
-	return func() tea.Msg {
-		volumeInfo, err := m.changeVolume(utils.GetConfig().Librespot.VolumeStep)
-		if err != nil {
-			return transportErrMsg{err: err, action: "Failed to increase volume"}
-		}
-		return volumeChangedMsg{volumeInfo: volumeInfo}
-	}
+	return m.changeVolumeCmd(utils.GetConfig().Librespot.VolumeStep, "Failed to increase volume")
 }
 
 func (m *Model) decrementVolumeCmd() tea.Cmd {
-	return func() tea.Msg {
-		volumeInfo, err := m.changeVolume(-utils.GetConfig().Librespot.VolumeStep)
-		if err != nil {
-			return transportErrMsg{err: err, action: "Failed to decrease volume"}
-		}
-		return volumeChangedMsg{volumeInfo: volumeInfo}
-	}
+	return m.changeVolumeCmd(-utils.GetConfig().Librespot.VolumeStep, "Failed to decrease volume")
 }
 
 func decodeOffsetCursor(cursor string) int {

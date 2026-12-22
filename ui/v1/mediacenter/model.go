@@ -83,6 +83,10 @@ func (m *Model) IsOpen() bool {
 	return m.mediaListOpen
 }
 
+func (m *Model) SearchFocused() bool {
+	return m.mediaListOpen && m.mediaPanel.SearchFocused()
+}
+
 func (m *Model) InfoOpen() bool {
 	return m.mediaPanel.InfoOpen()
 }

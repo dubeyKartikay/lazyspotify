@@ -23,6 +23,8 @@ type Status struct {
 	Volume      int
 	MaxVolume   int
 	Shuffled    bool
+	Output      string
+	Bay         DeviceBayState
 }
 
 type Model struct {

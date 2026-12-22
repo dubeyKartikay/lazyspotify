@@ -43,6 +43,8 @@ func (m *Model) UpdateStatus(status Status) {
 	s.Volume = status.Volume
 	s.VolumeMax = status.MaxVolume
 	s.Shuffled = status.Shuffled
+	s.Output = status.Output
+	m.cassette.deviceBay = status.Bay
 }
 
 func (m *Model) ShowVolume() tea.Cmd {
@@ -52,4 +54,8 @@ func (m *Model) ShowVolume() tea.Cmd {
 
 func (m *Model) HideVolume() {
 	m.cassette.playerStatus.ShowVolume = false
+}
+
+func (m *Model) DeviceBayOpen() bool {
+	return m.cassette.deviceBay.Open
 }

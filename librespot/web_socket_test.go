@@ -64,6 +64,14 @@ func TestEventSocketConnectAndReadForwardsSupportedEventsAndIgnoresUnsupported(t
 				Type: models.EventTypeVolume,
 				Data: rawJSON(t, `{"value": 32768, "max": 65535}`),
 			},
+			{
+				Type: models.EventTypePlaybackError,
+				Data: rawJSON(t, `{"stage": "load", "kind": "restricted", "unplayable": true, "message": "failed retrieving aes key with code 1"}`),
+			},
+			{
+				Type: models.EventTypeCluster,
+				Data: rawJSON(t, `{"active_device_id": "remote-1", "devices": [{"id": "remote-1", "name": "Soloist"}]}`),
+			},
 		}
 
 		for _, envelope := range envelopes {
@@ -96,6 +104,16 @@ func TestEventSocketConnectAndReadForwardsSupportedEventsAndIgnoresUnsupported(t
 	}
 	if second.Volume.Value != 32768 || second.Volume.Max != 65535 {
 		t.Fatalf("volume event = %#v, want 32768/65535", second.Volume)
+	}
+
+	third := readBufferedEvent(t, socket)
+	if third.Type != models.EventTypePlaybackError || third.PlaybackError == nil || third.PlaybackError.Kind != "restricted" {
+		t.Fatalf("third event = %#v, want playback_error restricted", third)
+	}
+
+	fourth := readBufferedEvent(t, socket)
+	if fourth.Type != models.EventTypeCluster || fourth.Cluster == nil || fourth.Cluster.ActiveDeviceID != "remote-1" {
+		t.Fatalf("fourth event = %#v, want cluster with active remote-1", fourth)
 	}
 
 	select {

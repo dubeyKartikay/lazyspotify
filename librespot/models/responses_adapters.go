@@ -73,6 +73,20 @@ func DecodePlayerEvent(data []byte) (PlayerEvent, error) {
 			return PlayerEvent{}, err
 		}
 		event.Volume = &payload
+	case EventTypePlaybackReady:
+		// playback_ready carries a null payload.
+	case EventTypePlaybackError:
+		var payload PlaybackErrorEventData
+		if err := json.Unmarshal(envelope.Data, &payload); err != nil {
+			return PlayerEvent{}, err
+		}
+		event.PlaybackError = &payload
+	case EventTypeCluster:
+		var payload ConnectDevicesResponse
+		if err := json.Unmarshal(envelope.Data, &payload); err != nil {
+			return PlayerEvent{}, err
+		}
+		event.Cluster = &payload
 	default:
 		return PlayerEvent{}, fmt.Errorf("unsupported event type: %s", envelope.Type)
 	}

@@ -170,3 +170,67 @@ func TestShuffleUpdatesCachedStateOnlyAfterSuccessfulDaemonResponse(t *testing.T
 		t.Fatal("Shuffled() = false, want previous successful state preserved")
 	}
 }
+
+func TestRemoteConnectCommandsAndTargets(t *testing.T) {
+	var cmds []models.ConnectCommandRequest
+	var transfers []string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/connect/command":
+			var req models.ConnectCommandRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode command: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			cmds = append(cmds, req)
+		case "/connect/transfer":
+			var req map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode transfer: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			transfers = append(transfers, req["device_id"])
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte("null\n"))
+	})
+
+	p, cleanup := newTestPlayer(t, handler)
+	defer cleanup()
+
+	remote := models.ConnectDevice{ID: "r1", Name: "Soloist"}
+	local := models.ConnectDevice{ID: "s1", Name: "deck", IsSelf: true}
+	rt, lt := TargetForDevice(remote), TargetForDevice(local)
+	if !rt.IsRemote() || rt.DisplayName() != "Soloist" || !rt.Matches(remote) || rt.Matches(local) {
+		t.Fatalf("remote target = %#v", rt)
+	}
+	if lt.IsRemote() || lt.DisplayName() != "deck" || !lt.Matches(local) || lt.Matches(remote) {
+		t.Fatalf("local target = %#v", lt)
+	}
+
+	ctx := context.Background()
+	if err := p.TransferPlayback(ctx, "r1"); err != nil {
+		t.Fatalf("TransferPlayback() = %v", err)
+	}
+	playURI, skipURI := ResolvePlayURIs("spotify:track:t1", "spotify:playlist:p1")
+	for _, req := range []models.ConnectCommandRequest{
+		{Endpoint: "play", URI: playURI, SkipToURI: skipURI},
+		{Endpoint: "seek_to", Position: -500},
+		{Endpoint: "set_volume", Volume: 99999},
+	} {
+		if err := p.ConnectCommand(ctx, rt, req); err != nil {
+			t.Fatalf("ConnectCommand(%s) = %v", req.Endpoint, err)
+		}
+	}
+	if len(transfers) != 1 || transfers[0] != "r1" || len(cmds) != 3 {
+		t.Fatalf("transfers=%v cmds=%#v", transfers, cmds)
+	}
+	if cmds[0].DeviceID != "r1" || cmds[0].URI != "spotify:playlist:p1" || cmds[0].SkipToURI != "spotify:track:t1" || cmds[1].Position != 0 || cmds[2].Volume != MaxRemoteVolume {
+		t.Fatalf("unexpected commands: %#v", cmds)
+	}
+}

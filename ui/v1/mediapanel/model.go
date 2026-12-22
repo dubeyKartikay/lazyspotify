@@ -121,6 +121,10 @@ func (m *Model) InfoOpen() bool {
 	return m.infoOpen
 }
 
+func (m *Model) SearchFocused() bool {
+	return m.searchFocused
+}
+
 func (m *Model) activePanel() *panel {
 	return &m.panels[m.active]
 }

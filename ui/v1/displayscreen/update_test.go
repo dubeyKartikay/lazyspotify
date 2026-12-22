@@ -29,3 +29,15 @@ func TestScrollTextDoesNotGoBlankAcrossTicks(t *testing.T) {
 		m.NextFrame()
 	}
 }
+
+func TestSetDisplayFromSongOmitsEmptySegments(t *testing.T) {
+	m := NewModel()
+	m.SetDisplayFromSong(common.SongInfo{
+		Title: "Misty",
+		Album: "A Shade Of Blue",
+	})
+	plain := ansi.Strip(m.display)
+	if plain != "Misty • A Shade Of Blue" {
+		t.Fatalf("plain display = %q, want %q", plain, "Misty • A Shade Of Blue")
+	}
+}

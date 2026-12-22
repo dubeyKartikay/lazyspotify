@@ -134,6 +134,19 @@ func (s *SpotifyClient) GetAlbumTracks(ctx context.Context, uri string, offset i
 	return page, nil
 }
 
+func (s *SpotifyClient) GetTrack(ctx context.Context, uri string) (*spotify.FullTrack, error) {
+	id, err := idFromURI(uri)
+	if err != nil {
+		return nil, err
+	}
+	track, err := s.client.GetTrack(ctx, spotify.ID(id))
+	if err != nil {
+		logger.Log.Error().Err(err).Str("uri", uri).Msg("error getting track")
+		return nil, err
+	}
+	return track, nil
+}
+
 func (s *SpotifyClient) SearchPlaylists(ctx context.Context, query string, offset int, limit int) (*spotify.SimplePlaylistPage, error) {
 	result, err := s.client.Search(ctx, query, spotify.SearchTypePlaylist, spotify.Offset(offset), spotify.Limit(limit))
 	if err != nil {

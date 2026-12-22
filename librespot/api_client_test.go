@@ -3,6 +3,7 @@ package librespot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -253,5 +254,130 @@ func assertQuery(t *testing.T, got string, want string, name string) {
 	t.Helper()
 	if got != want {
 		t.Fatalf("%s query = %q, want %q", name, got, want)
+	}
+}
+
+func TestConnectClientStatusContract(t *testing.T) {
+	status, attempts := http.StatusOK, 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		switch r.URL.Path {
+		case connectDevicesPath:
+			_, _ = w.Write([]byte(`{"active_device_id":"d2","devices":[{"id":"d2","name":"Speaker","is_active":true}],"now_playing":{"track_name":"Song","playing":true}}`))
+		case connectTransferPath:
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["device_id"] != "d2" {
+				t.Errorf("bad transfer body: %v %v", body, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte("null\n"))
+		case connectCommandPath:
+			var req models.ConnectCommandRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID != "d2" || req.Endpoint != "play" || req.URI != "spotify:playlist:p" || req.SkipToURI != "spotify:track:t" {
+				t.Errorf("bad command req: %#v %v", req, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte("null\n"))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	client, cleanup := newTestLibrespotClient(t, handler)
+	defer cleanup()
+	ctx := context.Background()
+
+	got, err := client.GetConnectDevices(ctx)
+	if err != nil || got.ActiveDeviceID != "d2" || got.NowPlaying == nil || got.NowPlaying.TrackName != "Song" {
+		t.Fatalf("GetConnectDevices(200) = %#v, %v", got, err)
+	}
+	playReq := models.ConnectCommandRequest{DeviceID: "d2", Endpoint: "play", URI: "spotify:playlist:p", SkipToURI: "spotify:track:t"}
+	if err := client.ConnectTransfer(ctx, "d2"); err != nil {
+		t.Fatalf("ConnectTransfer(200) = %v", err)
+	}
+	if err := client.ConnectCommand(ctx, playReq); err != nil {
+		t.Fatalf("ConnectCommand(200) = %v", err)
+	}
+
+	// 204 = ErrNoSession, 404 = ErrConnectUnavailable on GET, 403 = status error.
+	status = http.StatusNoContent
+	if _, err := client.GetConnectDevices(ctx); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("GetConnectDevices(204) = %v, want ErrNoSession", err)
+	}
+	if err := client.ConnectCommand(ctx, playReq); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("ConnectCommand(204) = %v, want ErrNoSession", err)
+	}
+	status = http.StatusNotFound
+	if _, err := client.GetConnectDevices(ctx); !errors.Is(err, ErrConnectUnavailable) {
+		t.Fatalf("GetConnectDevices(404) = %v, want ErrConnectUnavailable", err)
+	}
+	if err := client.ConnectTransfer(ctx, "d2"); err == nil || !strings.Contains(err.Error(), "status 404") {
+		t.Fatalf("ConnectTransfer(404) = %v, want status 404", err)
+	}
+	status = http.StatusForbidden
+	if _, err := client.GetConnectDevices(ctx); err == nil || !strings.Contains(err.Error(), "status 403") {
+		t.Fatalf("GetConnectDevices(403) = %v, want status 403", err)
+	}
+
+	// 502 remote refusal on Connect POST must NOT retry and must preserve status 502.
+	attempts, status = 0, http.StatusBadGateway
+	if err := client.ConnectCommand(ctx, playReq); err == nil || !strings.Contains(err.Error(), "status 502") || attempts != 1 {
+		t.Fatalf("ConnectCommand(502) err=%v attempts=%d, want status 502 with 1 attempt", err, attempts)
+	}
+
+	// Explicit context deadline overrides shorter default http.Client.Timeout.
+	client.client.Timeout = 10 * time.Millisecond
+	ctxWithDeadline, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if c := client.clientForContext(ctxWithDeadline); c.Timeout != 0 {
+		t.Fatalf("clientForContext(deadline).Timeout = %v, want 0", c.Timeout)
+	}
+
+	// Cancelled context stops retries immediately without sleeping through backoff.
+	ctxCancelled, cancelNow := context.WithCancel(context.Background())
+	var retryAttempts int
+	retrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		retryAttempts++
+		cancelNow()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer retrySrv.Close()
+	req, _ := http.NewRequestWithContext(ctxCancelled, http.MethodGet, retrySrv.URL, nil)
+	start := time.Now()
+	if _, err := DoWithRetry(retrySrv.Client(), req, 3, time.Second); err == nil || retryAttempts != 1 || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("DoWithRetry(cancelled) attempts=%d dur=%v err=%v", retryAttempts, time.Since(start), err)
+	}
+}
+
+func TestGetStatusDecodesPlaybackStateAndNoSession(t *testing.T) {
+	status := http.StatusOK
+	client, cleanup := newTestLibrespotClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != statusPath {
+			t.Errorf("path = %q, want %q", r.URL.Path, statusPath)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		_, _ = w.Write([]byte(`{"stopped":false,"paused":false,"shuffle_context":true,"volume":40000,"volume_steps":65535,"track":{"uri":"spotify:track:1","name":"Misty","artist_names":["Tsuyoshi Yamamoto"],"album_name":"A Shade Of Blue","position":5000,"duration":180000}}`))
+	}))
+	defer cleanup()
+
+	got, err := client.GetStatus(context.Background())
+	if err != nil || got.Stopped || got.Paused || !got.ShuffleContext || got.Volume != 40000 || got.Track == nil || got.Track.Name != "Misty" {
+		t.Fatalf("GetStatus(200) = %#v, %v", got, err)
+	}
+	status = http.StatusNoContent
+	if _, err := client.GetStatus(context.Background()); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("GetStatus(204) = %v, want ErrNoSession", err)
 	}
 }

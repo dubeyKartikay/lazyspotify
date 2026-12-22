@@ -42,6 +42,9 @@ func (m *Model) SetSize(width, height int) {
 }
 
 func (m *Model) SetDisplay(s string) {
+	if m.display == s {
+		return
+	}
 	m.display = s
 	m.scrollOffset = 0
 }
