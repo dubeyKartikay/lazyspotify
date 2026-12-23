@@ -1,7 +1,7 @@
 # Fill in daemon_tag before creating a release. Release automation refuses to
 # publish source bundles when the daemon is pinned only by commit.
-lazyspotify_version: "0.6.1"
+lazyspotify_version: "0.7.0"
 daemon_repo: "https://github.com/dubeyKartikay/go-librespot.git"
-daemon_tag: ""
+daemon_tag: "v0.10.8.1"
 daemon_commit: "33e31f9606d1374e0cfd4851018733ad0cc36600"
 bundle_version: "2"
